@@ -13,6 +13,7 @@ The head is a rank-16 bilinear form ``x^T W o`` over the state vector and an opt
 49,153 parameters for 2,304-d states and 768-d option vectors, 36,913 with one-hot option vectors.
 """
 import hashlib
+import heapq
 import math
 import time
 
@@ -118,8 +119,8 @@ def memory_policy(adapter, x, options, *, k=11, exact_match=False, unsupported_v
                 scores.append(sign * mean if mean is not None else -np.inf)
             greedy[begin + row] = int(np.argmax(scores)) if np.isfinite(scores).any() else 0
             if pool:
-                pool.sort(key=lambda case: case[0])
-                baseline[begin + row] = float(np.mean([outcome for _, outcome in pool[:k]]))
+                nearest = heapq.nsmallest(k, pool, key=lambda case: case[0])
+                baseline[begin + row] = float(np.mean([outcome for _, outcome in nearest]))
     return greedy, utilities, baseline
 
 
@@ -239,15 +240,32 @@ def save_family(path, family):
     torch.save({"state_dict": {key: value.detach().cpu() for key, value in head.state_dict().items()},
                 "options": list(family["options"]), "option_vectors": torch.as_tensor(np.asarray(family["option_vectors"], np.float32)),
                 "tag": dict(family["tag"]), "objective": family["objective"], "goal": family["goal"], "rank": int(family["rank"]),
-                "memory_question": dict(family["memory_question"]), "report": family["report"]}, path)
+                "memory_question": dict(family["memory_question"]), "report": family["report"],
+                "sha256": digest(head)}, path)
 
 
 def load_family(path, device="cpu"):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     state = payload["state_dict"]
-    head = BilinearHead(state["left.weight"].shape[1], state["right.weight"].shape[1], payload["rank"])
+    rank = int(payload["rank"])
+    if rank < 1 or "left.weight" not in state or "right.weight" not in state or "bias" not in state:
+        raise ValueError("Invalid outcome family checkpoint")
+    if state["left.weight"].ndim != 2 or state["right.weight"].ndim != 2 or state["left.weight"].shape[0] != rank \
+            or state["right.weight"].shape[0] != rank or state["bias"].ndim != 0:
+        raise ValueError("Outcome family weight tensor shapes do not match rank")
+    if not all(torch.isfinite(v).all() for v in state.values()):
+        raise ValueError("Outcome family weights must be finite")
+    option_vectors = payload["option_vectors"].numpy()
+    if option_vectors.ndim != 2 or option_vectors.shape[0] != len(payload["options"]) \
+            or option_vectors.shape[1] != state["right.weight"].shape[1] or not np.isfinite(option_vectors).all():
+        raise ValueError("Outcome family option vectors do not match options or right projection width")
+    head = BilinearHead(state["left.weight"].shape[1], state["right.weight"].shape[1], rank)
     head.load_state_dict(state)
+    actual_sha = digest(head)
+    expected_sha = payload.get("sha256")
+    if expected_sha is not None and actual_sha != expected_sha:
+        raise ValueError("Outcome family weight checksum mismatch")
     head = head.to(device).eval()
-    return {"head": head, "options": list(payload["options"]), "option_vectors": payload["option_vectors"].numpy(),
-            "tag": payload["tag"], "objective": payload["objective"], "goal": payload["goal"], "rank": payload["rank"],
-            "memory_question": payload["memory_question"], "report": payload["report"], "sha256": digest(head)}
+    return {"head": head, "options": list(payload["options"]), "option_vectors": option_vectors,
+            "tag": payload["tag"], "objective": payload["objective"], "goal": payload["goal"], "rank": rank,
+            "memory_question": payload["memory_question"], "report": payload["report"], "sha256": actual_sha}

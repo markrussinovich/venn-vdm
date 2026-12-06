@@ -88,7 +88,8 @@ class OutcomeService:
         warm = None
         if warm_start is not None:
             previous = self.families.get(warm_start)
-            if previous is None or previous["options"] != options or previous["option_vectors"].shape != option_vectors.shape \
+            if previous is None or previous["options"] != options \
+                    or not np.array_equal(previous["option_vectors"], option_vectors) \
                     or previous["rank"] != rank:
                 raise ValueError("warm_start must name a registered family with the same options, option vectors and rank")
             warm = previous["head"].state_dict()

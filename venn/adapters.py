@@ -240,7 +240,7 @@ class FaissOutcomeAdapter:
             if index.ntotal != len(partition["ids"]) or len(partition["ids"]) != len(outcomes):
                 raise ValueError("Live FAISS rows, IDs and outcomes must agree")
             vectors = index.reconstruct_n(0, index.ntotal) if index.ntotal else np.zeros((0, self.tag.dimensions), np.float32)
-            exported[option] = (np.asarray(vectors, dtype=np.float32), np.asarray(outcomes, dtype=np.float32))
+            exported[option] = (np.array(vectors, dtype=np.float32, copy=True), np.array(outcomes, dtype=np.float32, copy=True))
         return exported
 
     def search(self, queries, options, k, *, filters, exact_match=False):

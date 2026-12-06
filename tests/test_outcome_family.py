@@ -212,6 +212,46 @@ def test_family_validation_fails_closed():
         service.register_family("tiny", from_store=tiny, options=OPTIONS)
 
 
+def test_export_isolation_warm_start_option_vectors_and_checkpoint_integrity(tmp_path):
+    import torch
+    from venn.heads.outcome import load_family
+
+    # FaissOutcomeAdapter.export() must return copied arrays detached from internal storage.
+    part = {"index": faiss.IndexFlatL2(2), "ids": [0], "outcomes": np.array([1.5], dtype=np.float32)}
+    part["index"].add(np.array([[1., 0.]], dtype=np.float32))
+    tag2 = VectorTag("experimental:export-test", "0" * 40, "test-2", 2, ("image",))
+    adapter2 = FaissOutcomeAdapter({"a": part}, tag=tag2)
+    vecs, outs = adapter2.export()["a"]
+    outs[0] = 999.
+    assert part["outcomes"][0] == pytest.approx(1.5)
+
+    # warm_start must reject changed option_vectors even when the shape matches.
+    adapter, _ = toy_store(np.random.default_rng(11))
+    service = OutcomeService(head_device="cpu")
+    store = service.register_store(adapter)
+    opt_a = np.eye(len(OPTIONS), dtype=np.float32)
+    opt_b = np.roll(opt_a, 1, axis=1)
+    service.register_family("base", from_store=store, options=OPTIONS, option_vectors=opt_a, rank=2,
+                            fit={"max_epochs": 1, "batch": 128})
+    with pytest.raises(ValueError, match="warm_start"):
+        service.register_family("changed", from_store=store, options=OPTIONS, option_vectors=opt_b, rank=2,
+                                warm_start="base", fit={"max_epochs": 1, "batch": 128})
+
+    # Tampered or non-finite outcome family checkpoints must be rejected on load.
+    path = tmp_path / "base.pt"
+    service.save_family("base", path)
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    payload["state_dict"]["bias"] = payload["state_dict"]["bias"] + 1.0
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match="checksum"):
+        load_family(path)
+    payload["state_dict"]["bias"] = torch.tensor(float("nan"))
+    payload.pop("sha256", None)
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match="finite"):
+        load_family(path)
+
+
 @pytest.mark.parametrize("forced_action", [0, 1])
 @pytest.mark.parametrize("preference,epsilon,probabilities", [
     ([3., 1.], .1, [.95, .05]),
