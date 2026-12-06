@@ -318,3 +318,28 @@ def test_public_family_fitting_replay_and_profile_migration_rejection(client, tm
     with pytest.raises(ValueError, match="profile mismatch"):
         DecisionService(no_embedding, model_dir=tmp_path / "assets",
                         cache_path=tmp_path / "cache", registry_path=tmp_path / "registry.json")
+
+
+@pytest.mark.parametrize("error,expected_code,expected_message", [
+    (None, "stream_fail", "mid-stream contract failure"),
+    (RuntimeError("sensitive detail"), "internal_error", "Internal server error"),
+])
+def test_serialized_stream_emits_terminal_error_record_on_mid_stream_failure(
+    client, monkeypatch, error, expected_code, expected_message
+):
+    import json
+    from venn.errors import ContractError
+
+    def failing_stream(handle, question):
+        yield json.dumps({"offset": 0, "rows": [{"id": "a"}]}) + "\n"
+        if error is None:
+            raise ContractError("stream_fail", "mid-stream contract failure")
+        raise error
+
+    monkeypatch.setattr(client.app.state.service, "stream_index", failing_stream)
+    response = client.post("/index-apply/fake", json={"type": "index_apply"})
+    assert response.status_code == 200
+    lines = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert lines[0] == {"offset": 0, "rows": [{"id": "a"}]}
+    assert lines[1] == {"error": {"code": expected_code, "message": expected_message}}

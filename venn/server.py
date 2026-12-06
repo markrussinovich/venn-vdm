@@ -1168,7 +1168,15 @@ def create_app(service=None, site_dir=None, allowed_hosts=None):
     async def serialized_stream(stream):
         finished = object()
         while True:
-            chunk = await call_service(next, stream, finished)
+            try:
+                chunk = await call_service(next, stream, finished)
+            except ContractError as exc:
+                yield orjson.dumps({"error": {"code": exc.code, "message": exc.message}}).decode() + "\n"
+                return
+            except Exception:
+                logging.exception("Unexpected error while streaming NDJSON response")
+                yield orjson.dumps({"error": {"code": "internal_error", "message": "Internal server error"}}).decode() + "\n"
+                return
             if chunk is finished:
                 return
             yield chunk
