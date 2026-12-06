@@ -318,3 +318,21 @@ def test_public_family_fitting_replay_and_profile_migration_rejection(client, tm
     with pytest.raises(ValueError, match="profile mismatch"):
         DecisionService(no_embedding, model_dir=tmp_path / "assets",
                         cache_path=tmp_path / "cache", registry_path=tmp_path / "registry.json")
+
+
+@pytest.mark.parametrize("state", [
+    {"index_ref": "abc", "vector": [1.0] * 768},
+    {"index_ref": "abc", "text": "hello"},
+    {"text": "hello", "vector": [1.0] * 768},
+    {"texts": ["hello"], "vectors": [[1.0] * 768]},
+])
+def test_mixed_state_keys_are_rejected(client, state):
+    from venn.errors import ContractError
+
+    question = {"type": "choice", "instructions": "Topic?", "criteria": {"a": "first", "b": "second"}}
+    response = client.post("/api/alpha/decisions", json={"model": "venn-1", "state": state, "questions": {"q": question}})
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "state_shape"
+    with pytest.raises(ContractError) as error:
+        client.app.state.service.decide({"state": state, "questions": {"q": {"type": "Choice", "options": ["a", "b"]}}})
+    assert error.value.code == "state_shape"

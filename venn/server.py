@@ -933,6 +933,10 @@ class DecisionService:
             result = self.decide_batch([request.get("state")], request["questions"])["results"][0]
             return {**result, "model": {"id": MODEL_ID, "revision": REVISION}, "index_ref": None}
         state = request.get("state")
+        if isinstance(state, dict):
+            present = [k for k in ("text", "texts", "vector", "vectors", "index_ref") if k in state]
+            if len(present) > 1:
+                raise ContractError("state_shape", "Provide one kind of state")
         index = self.index(state["index_ref"]) if isinstance(state, dict) and "index_ref" in state else None
         texts = None
         if isinstance(state, str):

@@ -145,6 +145,10 @@ def decide(service, request, experimental_media=False):
     if request.get("assets"):
         raise ContractError("assets_unsupported", "Referenced image assets are not supported", 400)
     media = validate_media(state, experimental_media)
+    if isinstance(state, dict):
+        present = [k for k in ("text", "texts", "vector", "vectors", "index_ref") if k in state]
+        if len(present) > 1:
+            raise ContractError("state_shape", "Provide one kind of state")
     native_state = state if isinstance(state, dict) and any(
         key in state for key in ("text", "texts", "vector", "vectors", "index_ref", "image", "audio")
     ) else text(state)
