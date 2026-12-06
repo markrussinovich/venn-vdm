@@ -294,6 +294,46 @@ def test_legacy_family_files_reload_and_migrate_on_replacement(tmp_path):
     assert not list(legacy.family_store.iterdir())
 
 
+def test_family_weights_path_confinement_and_corrupt_manifest_recovery(tmp_path):
+    import hashlib
+    import json
+
+    service = service_for(tmp_path)
+    entry, arrays = runtime_entry(service)
+    service._commit_family(entry, arrays)
+    outside = tmp_path / "outside.npz"
+    outside.write_bytes(b"keep")
+    metadata = next(service.family_store.glob("*.json"))
+    payload = json.loads(metadata.read_text())
+    payload["weights"] = "../outside"
+    metadata.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="weights path"):
+        service_for(tmp_path)
+    # Replacing a family whose on-disk manifest points outside family_store must not delete external files.
+    replacement, arrays = runtime_entry(service, bias=4.)
+    service._commit_family(replacement, arrays)
+    assert outside.read_bytes() == b"keep"
+    # A corrupt on-disk manifest must not block committing a fresh generation.
+    key = hashlib.sha256(b"f").hexdigest()
+    (service.family_store / f"{key}.json").write_text("{corrupt")
+    replacement2, arrays2 = runtime_entry(service, bias=5.)
+    service._commit_family(replacement2, arrays2)
+    assert service_for(tmp_path).families["f"]["weights"] == replacement2["weights"]
+
+
+def test_calibrations_atomic_write_and_corrupt_startup_recovery(tmp_path):
+    (tmp_path / "registry.json").write_text("{truncated")
+    service = service_for(tmp_path)
+    assert service.calibrations == {}
+    rng = np.random.default_rng(0)
+    logits = rng.normal(size=(200, 3)).astype(np.float32)
+    targets = np.arange(200) % 3
+    t = service.register_calibration("f", logits, targets)
+    assert t > 0
+    assert service_for(tmp_path).calibrations["f/Choice"] == pytest.approx(t)
+    assert not list(tmp_path.glob("registry.json.*.tmp"))
+
+
 def test_duplicate_linear_option_vectors_keep_label_identity_and_cache_order(tmp_path):
     import torch
 

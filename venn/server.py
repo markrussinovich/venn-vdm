@@ -90,13 +90,24 @@ class DecisionService:
         self.store.mkdir(parents=True, exist_ok=True)
         self.registry_path = Path(registry_path or self.store / "calibrations.json")
         if self.registry_path.exists():
-            self.calibrations = json.loads(self.registry_path.read_text())
+            try:
+                loaded = json.loads(self.registry_path.read_text())
+                if isinstance(loaded, dict):
+                    self.calibrations = {
+                        str(k): float(v) for k, v in loaded.items()
+                        if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)
+                        and np.isfinite(v) and v > 0
+                    }
+                else:
+                    logging.warning("Ignoring non-object calibrations file %s", self.registry_path)
+            except (ValueError, OSError) as error:
+                logging.warning("Ignoring invalid calibrations file %s: %s", self.registry_path, error)
         self.family_store = self.registry_path.parent / "families"
         self.family_store.mkdir(exist_ok=True)
         self.families = {}
         for metadata in self.family_store.glob("*.json"):
             entry = json.loads(metadata.read_text())
-            weights_path = self.family_store / entry.get("weights", metadata.stem)
+            weights_path = self._confined_weights_path(entry.get("weights", metadata.stem))
             if entry.get("profile", "venn-1") != "venn-1" or entry.get("revision") != REVISION:
                 raise ValueError("Registered family profile mismatch; re-embed and re-register")
             if entry.get("objective") == "regress" and entry.get("extended"):
@@ -462,6 +473,25 @@ class DecisionService:
             raise ContractError("index_handle", "Missing or stale index handle", 404)
         return self.indexes[handle]
 
+    def _confined_weights_path(self, name):
+        if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+            raise ValueError("Invalid family weights path")
+        root = self.family_store.resolve()
+        candidate = (root / name).resolve()
+        if candidate.parent != root:
+            raise ValueError("Family weights path escapes family store")
+        return self.family_store / name
+
+    def _save_calibrations(self):
+        self.registry_path.parent.mkdir(parents=True, exist_ok=True)
+        pending = self.registry_path.with_name(f"{self.registry_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            pending.write_text(json.dumps(self.calibrations, indent=2) + "\n")
+            os.replace(pending, self.registry_path)
+        except BaseException:
+            pending.unlink(missing_ok=True)
+            raise
+
     def register_calibration(self, family, logits, targets, kind="Choice"):
         """Fit and persist a softmax temperature for ``family``/``kind`` from 200..10000 labeled logit rows.
 
@@ -474,13 +504,13 @@ class DecisionService:
             raise ContractError("calibration_labels", "Invalid calibration labels or logits")
         key = family + "/" + kind
         self.calibrations[key] = fit_temperature(values, labels.astype(int))
-        self.registry_path.write_text(json.dumps(self.calibrations, indent=2) + "\n")
+        self._save_calibrations()
         return self.calibrations[key]
 
     def delete_calibration(self, family, kind="Choice"):
         """Remove the stored temperature for ``family``/``kind``, if any, and persist the registry."""
         self.calibrations.pop(family + "/" + kind, None)
-        self.registry_path.write_text(json.dumps(self.calibrations, indent=2) + "\n")
+        self._save_calibrations()
 
     def register_family(self, family, examples=None, options=None, instructions=None, seed=0, *, objective="choice", target=None,
                         from_store=None, form=None, split=None, cv=None, alphas=None, class_weight=None, prompt=None, inputs=None):
@@ -745,7 +775,14 @@ class DecisionService:
                 rebound[handle] = definition, prepared, names, q
         key = hashlib.sha256(family.encode()).hexdigest()
         metadata = self.family_store / f"{key}.json"
-        previous = json.loads(metadata.read_text()) if metadata.exists() else {}
+        previous = {}
+        if metadata.exists():
+            try:
+                loaded = json.loads(metadata.read_text())
+                if isinstance(loaded, dict):
+                    previous = loaded
+            except (ValueError, OSError):
+                previous = {}
         base = self.family_store / f"{key}-{uuid.uuid4().hex}"
         entry["weights"] = base.name
         pending = base.with_suffix(".pending")
@@ -768,12 +805,18 @@ class DecisionService:
         self.prepared.update(cache)
         self.questions.update(rebound)
         self.prewarm_count += len(cache)
-        old = self.family_store / previous.get("weights", key)
-        for suffix in (".npz", ".pt", ".universal.pt"):
+        old_name = previous.get("weights", key)
+        if old_name != entry["weights"]:
             try:
-                old.with_suffix(suffix).unlink(missing_ok=True)
-            except OSError:
-                pass  # The new manifest is committed; old weights can be removed by delete_family.
+                old = self._confined_weights_path(old_name)
+            except ValueError:
+                old = None
+            if old is not None:
+                for suffix in (".npz", ".pt", ".universal.pt"):
+                    try:
+                        old.with_suffix(suffix).unlink(missing_ok=True)
+                    except OSError:
+                        pass  # The new manifest is committed; old weights can be removed by delete_family.
 
     def delete_family(self, family):
         """Delete a registered family and its saved weights; raises ``ContractError`` (404) if it is not registered."""
