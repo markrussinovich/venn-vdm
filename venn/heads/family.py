@@ -17,6 +17,12 @@ def debiased_ece(p, targets, bins=15):
 
     Confidence is split into ``bins`` equal-width bins and each bin's sampling variance is subtracted.
     """
+    p = np.asarray(p, dtype=np.float64)
+    targets = np.asarray(targets)
+    if type(bins) is not int or bins < 1:
+        raise ValueError("bins must be a positive integer")
+    if p.ndim != 2 or len(p) == 0 or p.shape[1] == 0 or len(targets) != len(p):
+        raise ValueError("p must be a nonempty 2-D probability array matching targets")
     confidence = p.max(1)
     correct = (p.argmax(1) == targets).astype(float)
     groups = np.minimum((confidence * bins).astype(int), bins - 1)
@@ -38,6 +44,14 @@ def ece_interval(p, targets, seed=0, repeats=500, groups=None):
 
     Resamples rows ``repeats`` times, or whole groups when ``groups`` labels each row.
     """
+    p = np.asarray(p, dtype=np.float64)
+    targets = np.asarray(targets)
+    if p.ndim != 2 or len(p) == 0 or len(targets) != len(p):
+        raise ValueError("p must be a nonempty 2-D probability array matching targets")
+    if groups is not None:
+        groups = np.asarray(groups)
+        if len(groups) != len(p):
+            raise ValueError("groups must match the number of rows in p")
     rng = np.random.default_rng(seed)
     values = [debiased_ece(p, targets)]
     positions = None

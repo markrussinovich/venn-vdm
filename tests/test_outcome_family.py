@@ -91,6 +91,44 @@ def test_minimizing_awr_weights_favor_lower_costs_and_reach_registration(monkeyp
     assert calls == ["minimize"]
 
 
+def test_numerical_validation_in_temperature_ece_and_advantage_weights():
+    from venn.heads.calibration import fit_temperature
+    from venn.heads.family import debiased_ece, ece_interval
+
+    # fit_temperature accepts -inf masks on non-target entries and rejects NaN, +inf, or out-of-range targets.
+    masked = np.array([[2., -1., -np.inf], [-1., 2., -np.inf], [1., 0., -np.inf], [0., 1., -np.inf]])
+    targets = np.array([0, 1, 1, 0])
+    assert fit_temperature(masked, targets) == pytest.approx(fit_temperature(masked[:, :2], targets), rel=1e-6)
+    with pytest.raises(ValueError, match="nonempty"):
+        fit_temperature(np.zeros((0, 2)), np.zeros(0, dtype=int))
+    with pytest.raises(ValueError, match="finite"):
+        fit_temperature(np.array([[np.nan, 0.]]), np.array([0]))
+    with pytest.raises(ValueError, match="finite"):
+        fit_temperature(np.array([[np.inf, 0.]]), np.array([0]))
+    with pytest.raises(ValueError, match="target logits"):
+        fit_temperature(np.array([[-np.inf, 0.]]), np.array([0]))
+    with pytest.raises(ValueError, match="class indices"):
+        fit_temperature(np.array([[1., 0.]]), np.array([2]))
+
+    # debiased_ece / ece_interval reject empty inputs and misaligned groups.
+    with pytest.raises(ValueError, match="nonempty"):
+        debiased_ece(np.zeros((0, 2)), np.zeros(0, dtype=int))
+    with pytest.raises(ValueError, match="bins"):
+        debiased_ece(np.array([[0.8, 0.2]]), np.array([0]), bins=0)
+    with pytest.raises(ValueError, match="groups"):
+        ece_interval(np.array([[0.8, 0.2], [0.3, 0.7]]), np.array([0, 1]), groups=["only-one"])
+
+    # advantage_weights rejects non-finite inputs, invalid clip, and empty train masks; handles extreme spread.
+    with pytest.raises(ValueError, match="finite"):
+        advantage_weights(np.array([np.nan, 1.]), np.zeros(2), np.ones(2, bool))
+    with pytest.raises(ValueError, match="clip"):
+        advantage_weights(np.array([0., 1.]), np.zeros(2), np.ones(2, bool), clip=0.)
+    with pytest.raises(ValueError, match="train_mask"):
+        advantage_weights(np.array([0., 1.]), np.zeros(2), np.zeros(2, bool))
+    w, tau = advantage_weights(np.array([0., 1e200]), np.zeros(2), np.ones(2, bool), clip=20.)
+    assert np.isfinite(w).all() and np.isfinite(tau) and tau > 0
+
+
 def test_small_option_chunks_still_have_all_fitting_slices():
     class Export:
         def export(self):

@@ -126,10 +126,22 @@ def memory_policy(adapter, x, options, *, k=11, exact_match=False, unsupported_v
 def advantage_weights(outcomes, baseline, train_mask, clip=20., *, goal="maximize"):
     """AWR weights favoring higher rewards or lower costs, with training-slice outcome spread ``tau``."""
     outcomes = np.asarray(outcomes, dtype=np.float64)
-    tau = float(np.std(outcomes[train_mask])) or 1.
+    baseline = np.asarray(baseline, dtype=np.float64)
+    if outcomes.ndim != 1 or baseline.shape != outcomes.shape or not (np.isfinite(outcomes).all() and np.isfinite(baseline).all()):
+        raise ValueError("outcomes and baseline must be matching 1-D finite arrays")
+    if isinstance(clip, bool) or not isinstance(clip, (int, float)) or not math.isfinite(clip) or clip <= 0:
+        raise ValueError("clip must be finite and positive")
+    if goal not in ("maximize", "minimize"):
+        raise ValueError("goal must be 'maximize' or 'minimize'")
+    selected = outcomes[train_mask]
+    if len(selected) == 0:
+        raise ValueError("train_mask must select at least one outcome")
+    tau = float(np.std(selected))
+    if not math.isfinite(tau) or tau == 0.:
+        tau = 1.
     sign = 1. if goal == "maximize" else -1.
-    weights = np.exp(sign * (outcomes - np.asarray(baseline, dtype=np.float64)) / tau)
-    return np.minimum(weights, clip).astype(np.float32), tau
+    exponent = np.minimum(sign * (outcomes - baseline) / tau, math.log(clip))
+    return np.exp(exponent).astype(np.float32), tau
 
 
 def fit_outcome_head(records, labels, option_vectors, *, weights=None, device="cpu", seed=0, rank=16,
