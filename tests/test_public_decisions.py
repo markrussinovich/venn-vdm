@@ -318,3 +318,15 @@ def test_public_family_fitting_replay_and_profile_migration_rejection(client, tm
     with pytest.raises(ValueError, match="profile mismatch"):
         DecisionService(no_embedding, model_dir=tmp_path / "assets",
                         cache_path=tmp_path / "cache", registry_path=tmp_path / "registry.json")
+
+
+def test_nearest_reference_rejects_reserved_none_outcome_label(client):
+    vectors = np.eye(2, 768, dtype=np.float32).tolist()
+    handle = client.post("/indexes", json={"vectors": vectors, "ids": ["a", "b"], "outcomes": ["none", "east"]}).json()["index_ref"]
+    response = client.post("/api/alpha/decisions", json={
+        "model": "venn-1",
+        "state": {"vector": vectors[0]},
+        "questions": {"q": {"type": "nearest_reference", "store": handle}},
+    })
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "nearest_labels"

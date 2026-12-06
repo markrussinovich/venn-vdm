@@ -968,6 +968,8 @@ class DecisionService:
                 x = values / np.linalg.norm(values)
                 scores = x[None] @ store["vectors"].T
                 labels = np.asarray(store["outcomes"])
+                if any(str(label) == "none" for label in labels):
+                    raise ContractError("nearest_labels", "Reference outcome labels cannot be 'none'")
                 if len(np.unique(labels)) < 2:
                     raise ContractError("nearest_labels", "Need at least two reference outcomes")
                 predicted, margin = nearest_decision(scores, labels)
