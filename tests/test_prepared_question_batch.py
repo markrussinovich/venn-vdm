@@ -67,6 +67,40 @@ def test_empty_questions_rejected():
         PreparedQuestionBatch([])
 
 
+def test_index_input_validation_guards():
+    import numpy as np
+    from venn.index.decision import nearest_decision
+    from venn.index.shift import rbf_gram
+
+    # nearest_decision rejects single-label inputs, NaN scores, and shape mismatches.
+    with pytest.raises(ValueError, match="two distinct"):
+        nearest_decision(np.array([[0.5, 0.4]]), np.array(["only", "only"]))
+    with pytest.raises(ValueError, match="finite"):
+        nearest_decision(np.array([[np.nan, 0.4]]), np.array(["a", "b"]))
+    with pytest.raises(ValueError, match="matching"):
+        nearest_decision(np.array([[0.5, 0.4]]), np.array(["a"]))
+
+    # rbf_gram rejects NaN/inf bandwidth and non-finite or non-2-D vectors.
+    for bad_bw in (float("nan"), float("inf"), 0.0, -1.0, True):
+        with pytest.raises(ValueError, match="Bandwidth"):
+            rbf_gram(np.ones((2, 4)), bad_bw)
+    with pytest.raises(ValueError, match="2-D finite"):
+        rbf_gram(np.array([[np.nan, 0.0], [1.0, 0.0]]), 1.0)
+    with pytest.raises(ValueError, match="2-D finite"):
+        rbf_gram(np.ones(4), 1.0)
+
+    # PreparedQuestion validates dimensions, finiteness, and batch_size >= 1.
+    head = CosineAbstention(0.5, 0.0, dimensions=4)
+    with pytest.raises(ValueError, match="finite"):
+        PreparedQuestion(head, torch.tensor([float("nan"), 0., 0., 0.]), torch.eye(4)[:2])
+    with pytest.raises(ValueError, match="1-D"):
+        PreparedQuestion(head, torch.ones(4), torch.eye(4)[:0])
+    pq = PreparedQuestion(head, torch.ones(4), torch.eye(4)[:2])
+    for bad_bs in (0, -4, True):
+        with pytest.raises(ValueError, match="batch_size"):
+            list(pq.stream(np.ones((2, 4), dtype=np.float32), batch_size=bad_bs))
+
+
 def test_one_question_and_zero_row_batch():
     head = CosineAbstention(0.9, 0.1, dimensions=12)
     questions, states = _fixture(head, count=1)

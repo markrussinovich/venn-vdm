@@ -9,7 +9,15 @@ def nearest_decision(scores, reference_labels):
     ``scores`` is ``(queries, references)``; returns ``(predicted_labels, margin)`` where ``margin`` is the gap
     between the best and second-best per-label scores. Needs at least two distinct reference labels.
     """
+    scores = np.asarray(scores, dtype=np.float64)
+    reference_labels = np.asarray(reference_labels)
+    if scores.ndim != 2 or scores.shape[0] == 0 or scores.shape[1] == 0 or not np.isfinite(scores).all():
+        raise ValueError("scores must be a nonempty 2-D finite array")
+    if reference_labels.ndim != 1 or len(reference_labels) != scores.shape[1]:
+        raise ValueError("reference_labels must be a 1-D array matching scores columns")
     labels = np.unique(reference_labels)
+    if len(labels) < 2:
+        raise ValueError("Need at least two distinct reference labels")
     by_label = np.column_stack([scores[:, reference_labels == label].max(1) for label in labels])
     order = np.argsort(by_label, axis=1)
     predicted = labels[order[:, -1]]

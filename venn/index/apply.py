@@ -23,6 +23,10 @@ class PreparedQuestion:
     """
     def __init__(self, model, question, options, temperature=1.0):
         temperature = _temperature(temperature)
+        if question.ndim != 1 or options.ndim != 2 or len(options) == 0 or question.shape[0] != options.shape[1]:
+            raise ValueError("question must be 1-D (d,) and options 2-D (k, d) with k >= 1")
+        if not (torch.isfinite(question).all() and torch.isfinite(options).all()):
+            raise ValueError("question and options must be finite")
         mask = torch.ones(1, len(options), dtype=torch.bool, device=options.device)
         q, o, _ = prewarm(question[None], options[None], mask)
         self.options = o[0]
@@ -56,6 +60,8 @@ class PreparedQuestion:
 
         Rows are unit-normalized and softmaxed at ``temperature`` (default: the calibration temperature).
         """
+        if type(batch_size) is not int or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
         device = self.options.device
         temperature = _temperature(self.calibration_temperature if temperature is None else temperature)
         for offset in range(0, len(vectors), batch_size):

@@ -5,9 +5,11 @@ import numpy as np
 
 def rbf_gram(vectors, bandwidth):
     """Return the Gaussian (RBF) kernel matrix of ``vectors``; raises ``ValueError`` if ``bandwidth`` is not positive."""
-    if bandwidth <= 0:
-        raise ValueError("Bandwidth must be positive")
+    if isinstance(bandwidth, bool) or not np.isfinite(bandwidth) or bandwidth <= 0:
+        raise ValueError("Bandwidth must be finite and positive")
     values = np.asarray(vectors, dtype=np.float64)
+    if values.ndim != 2 or len(values) == 0 or values.shape[1] == 0 or not np.isfinite(values).all():
+        raise ValueError("vectors must be a nonempty 2-D finite array")
     norms = np.sum(values * values, axis=1)
     distances = np.maximum(norms[:, None] + norms[None] - 2 * values @ values.T, 0)
     return np.exp(-distances / (2 * bandwidth ** 2))
