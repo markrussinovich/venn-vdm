@@ -47,7 +47,7 @@ class EventHistory:
         The provenance must identify a nonempty source and revision.
         """
         if parent is not None:
-            self.get(parent)
+            self._verify_stored(parent)
         if any(not isinstance(s, str) or not s for s in (branch, kind)):
             raise ValueError("Branch and event kind must be nonempty strings")
         if type(observed) is not bool:
@@ -72,13 +72,17 @@ class EventHistory:
         self._events[event_id] = encoded
         return event_id
 
-    def get(self, event_id):
-        """Return a detached event record with its ID, rejecting unknown IDs."""
+    def _verify_stored(self, event_id):
         if type(event_id) is not str or event_id not in self._events:
             raise ValueError("Unknown event ID")
         encoded = self._events[event_id]
         if hashlib.sha256(encoded).hexdigest() != event_id:
             raise ValueError("Stored event content hash mismatch")
+        return encoded
+
+    def get(self, event_id):
+        """Return a detached event record with its ID, rejecting unknown IDs."""
+        encoded = self._verify_stored(event_id)
         return {"id": event_id, **json.loads(encoded)}
 
     def lineage(self, event_id):

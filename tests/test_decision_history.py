@@ -107,3 +107,13 @@ def test_invalid_event_id_types_raise_value_error(operation, event_id):
             _put(history, parent=event_id)
         else:
             getattr(history, operation)(event_id)
+
+
+def test_append_verifies_parent_digest_without_reparsing_json(monkeypatch):
+    import json
+
+    history = EventHistory()
+    root = _put(history, payload={"step": 0})
+    monkeypatch.setattr(json, "loads", lambda *a, **k: pytest.fail("append should not reparse parent JSON"))
+    child = _put(history, parent=root, payload={"step": 1})
+    assert child != root and len(history) == 2
