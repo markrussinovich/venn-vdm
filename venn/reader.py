@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import time
+import uuid
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
@@ -99,14 +100,22 @@ def embed_worker(rank, texts, output, batch_size=64, cache_path=None, keys=None)
         def consume(indices, values):
             if db is not None:
                 db.executemany(
-                    "INSERT OR IGNORE INTO vectors VALUES (?, ?)",
+                    "INSERT OR REPLACE INTO vectors VALUES (?, ?)",
                     [(keys[i], value.tobytes()) for i, value in zip(indices, values)],
                 )
                 db.commit()
             telemetry["completed_texts"] += len(indices)
 
         vectors, final_batch, retries = encode_batches(model, texts, batch_size, consume)
-        np.save(output, vectors)
+        output_path = Path(output)
+        pending = output_path.with_name(f"{output_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with pending.open("wb") as handle:
+                np.save(handle, vectors)
+            os.replace(pending, output_path)
+        except BaseException:
+            pending.unlink(missing_ok=True)
+            raise
         telemetry.update(status="complete", final_batch_size=final_batch, oom_retries=retries)
     finally:
         if db is not None:
@@ -134,10 +143,13 @@ def embed_cached(texts, cache_path, run_path, gpu_count=8, batch_size=64):
         db.execute("CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, value BLOB)")
         db.commit()
         cached = {}
+        expected_bytes = 768 * np.dtype(np.float16).itemsize
         for key in unique:
             row = db.execute("SELECT value FROM vectors WHERE key = ?", (key,)).fetchone()
-            if row:
-                cached[key] = np.frombuffer(row[0], dtype=np.float16).copy()
+            if row and isinstance(row[0], (bytes, bytearray, memoryview)) and len(row[0]) == expected_bytes:
+                candidate = np.frombuffer(row[0], dtype=np.float16).copy()
+                if np.isfinite(candidate).all():
+                    cached[key] = candidate
         missing = [key for key in unique if key not in cached]
         telemetry = []
         if missing:
@@ -167,7 +179,7 @@ def embed_cached(texts, cache_path, run_path, gpu_count=8, batch_size=64):
                     telemetry.append(job.result())
                     values = np.load(output)
                     db.executemany(
-                        "INSERT OR IGNORE INTO vectors VALUES (?, ?)",
+                        "INSERT OR REPLACE INTO vectors VALUES (?, ?)",
                         [(key, value.tobytes()) for key, value in zip(part, values)],
                     )
                     db.commit()
