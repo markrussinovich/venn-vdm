@@ -36,9 +36,18 @@ def fit_ridge(X, y, alpha):
     y = np.asarray(y, dtype=np.float64)
     x_mean, y_mean = X.mean(0), y.mean()
     Xc = X - x_mean
+    yc = y - y_mean
     gram = Xc.T @ Xc
     gram[np.diag_indices_from(gram)] += alpha
-    coef = np.linalg.solve(gram, Xc.T @ (y - y_mean))
+    try:
+        coef = np.linalg.solve(gram, Xc.T @ yc)
+        if not np.isfinite(coef).all():
+            raise np.linalg.LinAlgError("non-finite normal-equation solution")
+    except np.linalg.LinAlgError:
+        U, s, Vt = np.linalg.svd(Xc, full_matrices=False)
+        denom = s * s + alpha
+        factors = np.where(denom > 0, s / denom, 0.0)
+        coef = Vt.T @ (factors * (U.T @ yc))
     return coef, float(y_mean - x_mean @ coef)
 
 
@@ -202,9 +211,13 @@ def design(vectors, extra, stats, scale):
     return np.hstack([np.asarray(vectors, dtype=np.float64), scale * (np.asarray(extra, dtype=np.float64) - mean) / sd])
 
 
-def rbf(A, B, gamma):
+def _sq_distances(A, B):
     sq = (A * A).sum(1)[:, None] + (B * B).sum(1)[None, :] - 2 * A @ B.T
-    return np.exp(-gamma * np.maximum(sq, 0))
+    return np.maximum(sq, 0)
+
+
+def rbf(A, B, gamma):
+    return np.exp(-gamma * _sq_distances(A, B))
 
 
 def spd_solve(A, b, method=None):
@@ -271,11 +284,27 @@ def choose_extended(vectors, extra, y, form, folds=5, repeats=3, alphas=None, ga
             for s in scales:
                 Xtr = design(vectors[train], None if extra is None else extra[train], stats, s)
                 Xte = design(vectors[fold], None if extra is None else extra[fold], stats, s)
-                for g in gammas:
-                    for a in alphas:
-                        head = _fit(form, Xtr, y[train], a, g)
-                        head.update(extra_mean=None)
-                        oof[(s, a, g)][repeat, fold] = predict_head(head, Xte)
+                if form == "kernel_ridge":
+                    sq_tr = _sq_distances(Xtr, Xtr)
+                    sq_te = _sq_distances(Xte, Xtr)
+                    ytr = np.asarray(y[train], dtype=np.float64)
+                    mu = float(np.mean(ytr))
+                    yc = ytr - mu
+                    for g in gammas:
+                        K_tr = np.exp(-g * sq_tr)
+                        K_te = np.exp(-g * sq_te)
+                        diag = np.diag_indices_from(K_tr)
+                        base_diag = K_tr[diag].copy()
+                        for a in alphas:
+                            K_tr[diag] = base_diag + a
+                            dual = spd_solve(K_tr, yc)
+                            oof[(s, a, g)][repeat, fold] = K_te @ dual + mu
+                else:
+                    for g in gammas:
+                        for a in alphas:
+                            head = _fit(form, Xtr, y[train], a, g)
+                            head.update(extra_mean=None)
+                            oof[(s, a, g)][repeat, fold] = predict_head(head, Xte)
     table = {key: float(np.mean([rmse(y, v[r]) for r in range(repeats)])) for key, v in oof.items()}
     best = min(table, key=lambda k: (table[k], [x if x is not None else 0 for x in k]))
     return best, table, oof[best].mean(0)
