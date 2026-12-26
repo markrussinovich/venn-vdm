@@ -91,6 +91,22 @@ def test_minimizing_awr_weights_favor_lower_costs_and_reach_registration(monkeyp
     assert calls == ["minimize"]
 
 
+@pytest.mark.parametrize("scale", [1e-200, 1e200, 1e308])
+def test_advantage_weights_preserve_scale_for_extreme_finite_values(scale):
+    outcomes = np.array([-scale, scale])
+    for goal, sign in [("maximize", 1), ("minimize", -1)]:
+        weights, tau = advantage_weights(outcomes, -outcomes, np.ones(2, bool), goal=goal)
+        assert tau == scale
+        np.testing.assert_allclose(weights, np.exp(np.array([-2., 2.]) * sign), rtol=1e-6)
+    _, tau = advantage_weights(np.full(2, scale), np.zeros(2), np.ones(2, bool))
+    assert tau == 1.
+
+
+def test_advantage_weights_reject_overflow_on_float32_conversion():
+    with pytest.raises(ValueError, match="float32"):
+        advantage_weights([1., 1.], [-100., 0.], np.ones(2, bool), clip=1e100)
+
+
 def test_numerical_validation_in_temperature_ece_and_advantage_weights():
     from venn.heads.calibration import fit_temperature
     from venn.heads.family import debiased_ece, ece_interval

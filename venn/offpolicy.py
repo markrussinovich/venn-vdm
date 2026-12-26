@@ -10,6 +10,8 @@ import math
 
 import numpy as np
 
+from venn import _outcome_stats
+
 
 def estimate_logged_policy(rewards, logging_probability, target_probability):
     """Return IPS, self-normalized IPS and effective sample size (ESS).
@@ -83,5 +85,5 @@ def estimate_logged_policy(rewards, logging_probability, target_probability):
         "nonzero_weight_rows": int(np.count_nonzero(weights)),
         "max_weight": float(maximum),
         "min_logging_probability": float(logging.min()),
-        "observed_reward_mean": float(np.dot(np.full(len(observed), 1 / len(observed)), observed)),
+        "observed_reward_mean": _outcome_stats.mean(observed),
     }

@@ -6,6 +6,7 @@ import uuid
 
 import numpy as np
 
+from venn import _outcome_stats
 from venn.profiles import IMAGE_TAGS, VectorTag
 
 OBJECTIVES = ("bc", "awr")
@@ -246,11 +247,11 @@ class OutcomeService:
                     if not np.isfinite(outcomes).all() or not np.isfinite(distances).all():
                         raise ValueError("Store returned nonfinite evidence")
                     supported = len(outcomes) >= minimum
-                    mean = float(outcomes.mean()) if len(outcomes) else None
+                    mean = _outcome_stats.mean(outcomes) if len(outcomes) else None
                     stats[option] = {
                         "mean": mean, "count": len(outcomes),
-                        "spread": float(outcomes.std()) if len(outcomes) else None,
-                        "mean_distance": float(distances.mean()) if len(distances) else None,
+                        "spread": _outcome_stats.spread(outcomes) if len(outcomes) else None,
+                        "mean_distance": _outcome_stats.mean(distances) if len(distances) else None,
                         "evidence_ids": [case["id"] for case in evidence], "supported": supported,
                     }
                     utilities.append(mean if supported else prior)

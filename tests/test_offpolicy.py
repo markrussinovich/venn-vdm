@@ -30,6 +30,12 @@ def test_identical_policies_recover_observed_mean_and_full_ess():
     assert out["nonzero_weight_rows"] == 50
 
 
+def test_equal_policies_keep_the_observed_mean_under_signed_cancellation():
+    rewards = [1e100, 1e60, 1., -1e60, -1e100, 0., 0., 0.]
+    result = estimate_logged_policy(rewards, [1.] * 8, [1.] * 8)
+    assert result["observed_reward_mean"] == result["ips"] == result["snips"] == .125
+
+
 def test_reward_scale_is_linear_but_ess_does_not_change():
     values = [-2., .5, 1., 0.]
     logging = [.3, .4, .6, .2]

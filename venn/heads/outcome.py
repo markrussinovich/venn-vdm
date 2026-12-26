@@ -22,6 +22,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from venn import _outcome_stats
 from venn.heads.optimizers import build_outcome_optimizers
 
 CHUNK = 64  # insertion-order cases per split unit, so neighbouring cases share a slice
@@ -110,7 +111,7 @@ def memory_policy(adapter, x, options, *, k=11, exact_match=False, unsupported_v
             for index, option in enumerate(options):
                 evidence = found[option][row]
                 if evidence:
-                    mean = float(np.mean([case["outcome"] for case in evidence]))
+                    mean = _outcome_stats.mean([float(case["outcome"]) for case in evidence])
                     pool.extend((float(case["distance"]), float(case["outcome"])) for case in evidence)
                 else:
                     mean = unsupported_value
@@ -120,7 +121,7 @@ def memory_policy(adapter, x, options, *, k=11, exact_match=False, unsupported_v
             greedy[begin + row] = int(np.argmax(scores)) if np.isfinite(scores).any() else 0
             if pool:
                 nearest = heapq.nsmallest(k, pool, key=lambda case: case[0])
-                baseline[begin + row] = float(np.mean([outcome for _, outcome in nearest]))
+                baseline[begin + row] = _outcome_stats.mean([outcome for _, outcome in nearest])
     return greedy, utilities, baseline
 
 
@@ -137,12 +138,21 @@ def advantage_weights(outcomes, baseline, train_mask, clip=20., *, goal="maximiz
     selected = outcomes[train_mask]
     if len(selected) == 0:
         raise ValueError("train_mask must select at least one outcome")
-    tau = float(np.std(selected))
-    if not math.isfinite(tau) or tau == 0.:
-        tau = 1.
+    tau = _outcome_stats.spread(selected) or 1.
     sign = 1. if goal == "maximize" else -1.
-    exponent = np.minimum(sign * (outcomes - baseline) / tau, math.log(clip))
-    return np.exp(exponent).astype(np.float32), tau
+    with np.errstate(over="ignore"):
+        delta = outcomes - baseline
+        advantage = delta / tau
+        # Only divide first for opposite-sign extremes whose difference did not fit.
+        overflow = np.isinf(delta)
+        if overflow.any():
+            advantage[overflow] = outcomes[overflow] / tau - baseline[overflow] / tau
+    exponent = np.minimum(sign * advantage, math.log(clip))
+    with np.errstate(over="ignore"):
+        weights = np.exp(exponent).astype(np.float32)
+    if not np.isfinite(weights).all():
+        raise ValueError("Clipped advantage weights must fit in float32")
+    return weights, tau
 
 
 def fit_outcome_head(records, labels, option_vectors, *, weights=None, device="cpu", seed=0, rank=16,

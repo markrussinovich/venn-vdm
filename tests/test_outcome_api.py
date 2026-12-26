@@ -61,6 +61,37 @@ def test_fresh_outcomes_mean_evidence_min_support_and_minimize():
     assert filtered["results"][0]["answers"]["q"]["options"]["b"]["count"] == 0
 
 
+def test_signed_rewards_preserve_live_and_compiled_policy_and_pooled_baseline():
+    from venn.heads.outcome import memory_policy
+
+    parts = {"a": partition([[1, 0], [1, 1], [1, 2]], [1e20, 1., -1e20]),
+             "b": partition([[1, 0]], [.25])}
+    adapter = FaissOutcomeAdapter(parts, tag=TAG)
+    service = OutcomeService()
+    handle = service.register_store(adapter)
+    answer = service.decide_batch([state()], question(handle, k=4))["results"][0]["answers"]["q"]
+    assert answer["answer"] == "a"
+    assert answer["options"]["a"]["mean"] == pytest.approx(1 / 3)
+    greedy, utilities, baseline = memory_policy(adapter, [[1., 0.]], ["a", "b"], k=4)
+    assert greedy[0] == 0
+    assert utilities[0, 0] == pytest.approx(1 / 3)
+    assert baseline[0] == pytest.approx(1.25 / 4)
+
+
+def test_large_finite_outcomes_preserve_ranking_and_population_spread():
+    parts = {"a": partition([[1, 0], [1, .1]], [1e308, 1e308]),
+             "b": partition([[1, 0]], [1.1e308])}
+    service = OutcomeService()
+    handle = service.register_store(FaissOutcomeAdapter(parts, tag=TAG))
+    answer = service.decide_batch([state()], question(handle))["results"][0]["answers"]["q"]
+    assert answer["answer"] == "b"
+    assert answer["options"]["a"]["mean"] == 1e308
+    assert answer["options"]["a"]["spread"] == 0
+    parts["a"]["outcomes"][:] = [-1e200, 1e200]
+    answer = service.decide_batch([state()], question(handle))["results"][0]["answers"]["q"]
+    assert answer["options"]["a"]["spread"] == 1e200
+
+
 def test_empty_store_and_explicit_exploration_prior_are_not_measured_evidence():
     service = OutcomeService()
     handle = service.register_store(FaissOutcomeAdapter({}, tag=TAG))
