@@ -254,7 +254,12 @@ class FaissOutcomeAdapter:
 
         if exact_match and self.query_dtype != "float16":
             raise ValueError("Exact-key utility overrides require float16 query keys")
-        queries = np.ascontiguousarray(np.asarray(queries, dtype=self.query_dtype), dtype=np.float32)
+        with np.errstate(over="ignore"):
+            keys = np.asarray(queries, dtype=self.query_dtype)
+        if not np.isfinite(keys).all():
+            raise ValueError(f"FAISS queries must be finite in {self.query_dtype}")
+        fingerprints = [hashlib.sha256(key.tobytes()).digest() for key in keys] if exact_match else None
+        queries = np.ascontiguousarray(keys, dtype=np.float32)
         result = {}
         for option in options:
             partition = self.partitions.get(option)
@@ -286,8 +291,7 @@ class FaissOutcomeAdapter:
             distances, neighbors = search_index.search(queries, count)
             exact_positions = partition.get("exact_positions", {})
             for row, (distance_row, neighbor_row) in enumerate(zip(distances, neighbors)):
-                fingerprint = hashlib.sha256(np.asarray(queries[row], dtype=np.float16).tobytes()).digest()
-                exact_position = exact_positions.get(fingerprint) if exact_match else None
+                exact_position = exact_positions.get(fingerprints[row]) if exact_match else None
                 if exact_position is not None and (positions is None or exact_position in positions):
                     rows[row] = [{"id": ids[exact_position], "outcome": float(outcomes[exact_position]),
                                   "distance": 0.}]

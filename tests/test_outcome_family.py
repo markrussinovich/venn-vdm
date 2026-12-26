@@ -91,6 +91,22 @@ def test_minimizing_awr_weights_favor_lower_costs_and_reach_registration(monkeyp
     assert calls == ["minimize"]
 
 
+@pytest.mark.parametrize("scale", [1e-200, 1e200, 1e308])
+def test_advantage_weights_preserve_scale_for_extreme_finite_values(scale):
+    outcomes = np.array([-scale, scale])
+    for goal, sign in [("maximize", 1), ("minimize", -1)]:
+        weights, tau = advantage_weights(outcomes, -outcomes, np.ones(2, bool), goal=goal)
+        assert tau == scale
+        np.testing.assert_allclose(weights, np.exp(np.array([-2., 2.]) * sign), rtol=1e-6)
+    _, tau = advantage_weights(np.full(2, scale), np.zeros(2), np.ones(2, bool))
+    assert tau == 1.
+
+
+def test_advantage_weights_reject_overflow_on_float32_conversion():
+    with pytest.raises(ValueError, match="float32"):
+        advantage_weights([1., 1.], [-100., 0.], np.ones(2, bool), clip=1e100)
+
+
 def test_numerical_validation_in_temperature_ece_and_advantage_weights():
     from venn.heads.calibration import fit_temperature
     from venn.heads.family import debiased_ece, ece_interval
@@ -248,6 +264,24 @@ def test_family_validation_fails_closed():
     tiny = service.register_store(FaissOutcomeAdapter(small, tag=TAG, query_dtype="float16"))
     with pytest.raises(ValueError, match="at least"):
         service.register_family("tiny", from_store=tiny, options=OPTIONS)
+
+
+def test_registration_owns_option_vectors_and_report(tmp_path):
+    adapter, centres = toy_store(np.random.default_rng(1))
+    service = OutcomeService(head_device="cpu")
+    vectors = np.eye(len(OPTIONS), dtype=np.float32)
+    summary = service.register_family("policy", from_store=service.register_store(adapter), options=OPTIONS,
+                                      option_vectors=vectors, fit={"max_epochs": 1})
+    scores = service.head_values("policy", centres).copy()
+    vectors[:] = 0
+    summary["report"]["labels"]["objective"] = "edited"
+    np.testing.assert_array_equal(service.head_values("policy", centres), scores)
+
+    service.save_family("policy", tmp_path / "policy.pt")
+    fresh = OutcomeService(head_device="cpu")
+    fresh.load_family("policy", tmp_path / "policy.pt")
+    np.testing.assert_array_equal(fresh.head_values("policy", centres), scores)
+    assert fresh.families["policy"]["report"]["labels"]["objective"] == "awr"
 
 
 def test_export_isolation_warm_start_option_vectors_and_checkpoint_integrity(tmp_path):

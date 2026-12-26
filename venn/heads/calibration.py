@@ -23,6 +23,8 @@ def fit_temperature(logits, targets):
     target_logits = values[torch.arange(values.shape[0], device=values.device), labels]
     if not bool(torch.isfinite(target_logits).all()):
         raise ValueError("target logits must be finite")
+    # Remove row offsets before temperature scaling and its gradient, not just inside cross_entropy.
+    values = values - values.amax(dim=1, keepdim=True)
     finite = torch.isfinite(values)
     safe_values = torch.where(finite, values, torch.zeros_like(values))
     log_t = torch.zeros((), dtype=torch.float64, requires_grad=True)
@@ -41,7 +43,24 @@ def fit_temperature(logits, targets):
     return float(log_t.detach().clamp(-5, 5).exp())
 
 
+def scaled_softmax(logits, temperature):
+    """Softmax over the last axis without overflowing a common offset during scaling."""
+    if not logits.is_floating_point():
+        logits = logits.float()
+    if temperature == 1:
+        return F.softmax(logits, dim=-1)
+    dtype = logits.dtype
+    if temperature < torch.finfo(dtype).tiny or temperature > torch.finfo(dtype).max:
+        logits = logits.double()
+    # Halving is exact for normal values and keeps opposite extremes' difference in range.
+    if temperature > 1:
+        logits = logits * .5
+        temperature = temperature * .5
+    centered = logits - logits.amax(dim=-1, keepdim=True)
+    return F.softmax(centered / temperature, dim=-1).to(dtype)
+
+
 def probabilities(logits, temperature):
     """Return softmax probabilities of ``logits / temperature`` as a NumPy array."""
-    return F.softmax(torch.as_tensor(logits) / temperature, dim=-1).numpy()
+    return scaled_softmax(torch.as_tensor(logits), temperature).numpy()
 

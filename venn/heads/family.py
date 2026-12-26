@@ -8,8 +8,20 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from venn.heads.calibration import fit_temperature, probabilities
+from venn.heads.calibration import fit_temperature, probabilities, scaled_softmax
 from venn.index.prewarm import prewarm
+
+
+def _ece_inputs(p, targets):
+    p = np.asarray(p, dtype=np.float64)
+    targets = np.asarray(targets)
+    if p.ndim != 2 or not p.size or targets.shape != (len(p),):
+        raise ValueError("p must be a nonempty 2-D probability array with one target per row")
+    if not np.isfinite(p).all() or np.any((p < 0) | (p > 1)):
+        raise ValueError("Probabilities must be finite and in [0, 1]")
+    if not np.issubdtype(targets.dtype, np.integer) or np.any((targets < 0) | (targets >= p.shape[1])):
+        raise ValueError("Targets must be valid class indices")
+    return p, targets
 
 
 def debiased_ece(p, targets, bins=15):
@@ -17,12 +29,13 @@ def debiased_ece(p, targets, bins=15):
 
     Confidence is split into ``bins`` equal-width bins and each bin's sampling variance is subtracted.
     """
-    p = np.asarray(p, dtype=np.float64)
-    targets = np.asarray(targets)
     if type(bins) is not int or bins < 1:
         raise ValueError("bins must be a positive integer")
-    if p.ndim != 2 or len(p) == 0 or p.shape[1] == 0 or len(targets) != len(p):
-        raise ValueError("p must be a nonempty 2-D probability array matching targets")
+    p, targets = _ece_inputs(p, targets)
+    return _debiased_ece(p, targets, bins)
+
+
+def _debiased_ece(p, targets, bins=15):
     confidence = p.max(1)
     correct = (p.argmax(1) == targets).astype(float)
     groups = np.minimum((confidence * bins).astype(int), bins - 1)
@@ -44,23 +57,24 @@ def ece_interval(p, targets, seed=0, repeats=500, groups=None):
 
     Resamples rows ``repeats`` times, or whole groups when ``groups`` labels each row.
     """
-    p = np.asarray(p, dtype=np.float64)
-    targets = np.asarray(targets)
-    if p.ndim != 2 or len(p) == 0 or len(targets) != len(p):
-        raise ValueError("p must be a nonempty 2-D probability array matching targets")
+    p, targets = _ece_inputs(p, targets)
+    if isinstance(repeats, bool) or not isinstance(repeats, (int, np.integer)) or repeats < 1:
+        raise ValueError("repeats must be a positive integer")
     if groups is not None:
         groups = np.asarray(groups)
-        if len(groups) != len(p):
+        if groups.shape != (len(p),):
             raise ValueError("groups must match the number of rows in p")
     rng = np.random.default_rng(seed)
-    values = [debiased_ece(p, targets)]
+    values = [_debiased_ece(p, targets)]
     positions = None
     if groups is not None:
         positions = [np.flatnonzero(groups == group) for group in np.unique(groups)]
+        if any(not len(rows) for rows in positions):
+            raise ValueError("groups must not contain missing identifiers")
     for _ in range(repeats):
         selected = (rng.integers(len(p), size=len(p)) if positions is None else
                     np.concatenate([positions[i] for i in rng.integers(len(positions), size=len(positions))]))
-        values.append(debiased_ece(p[selected], targets[selected]))
+        values.append(_debiased_ece(p[selected], targets[selected]))
     return values[0], np.quantile(values[1:], [.025, .975]).tolist()
 
 
@@ -249,7 +263,7 @@ class FamilyQuestion:
             outputs = []
             for start in range(offset, min(offset + batch_size, len(vectors)), 128):
                 states = torch.as_tensor(vectors[start:min(start + 128, offset + batch_size)]).float()
-                outputs.append((self.logits(states) / temperature).softmax(-1))
+                outputs.append(scaled_softmax(self.logits(states), temperature))
             yield offset, torch.cat(outputs)
 
 

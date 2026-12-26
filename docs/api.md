@@ -316,10 +316,22 @@ option vectors. Fitting performs synchronous CPU work, so allow a longer client
 timeout for larger tasks. See [the executable family example](../examples/registered_family.py)
 for fitting, response inspection and save/reload verification.
 
+For direct calls to `debiased_ece` and `ece_interval`, supply a nonempty
+matrix of finite probabilities in `[0, 1]` and one integer class index per
+row. Bootstrap intervals need a positive repeat count and, when grouping,
+a one-dimensional array of group identifiers aligned with the rows.
+
 Families persist under `VENN_HOME/registry/families` by default. They are loaded
 on service startup and checked against the profile. `DELETE /families/{name}`
 removes a registration. Protect this application state and back it up as needed.
 Custom registries and caches can be passed to the Python `DecisionService`.
+When you supply an `embed` callable, it must produce vectors compatible with the
+pinned head. By default its text results are cached only within that service
+(up to 4,096 entries). Passing an explicit `cache_path` opts into persistent
+replay; only share that path across compatible readers. The built-in reader
+still reuses its persistent cache. If an older version used
+a custom callable with that same cache, use a fresh `cache_path` for the pinned
+reader: existing rows do not identify which callable wrote them.
 A family existing or an ordinal capability flag does not certify its quality.
 
 A regression family is registered with the same route and
@@ -362,6 +374,12 @@ and optional `type` (default `Choice`) fits a softmax temperature, stores it in
 Later questions of that type that name `family` use it in place of the generic
 temperature. `DELETE /calibrations/{family}?type=Choice` removes it. A stored
 temperature does not mark answers `calibrated`.
+
+Temperature fitting and scoring use differences between logits in each row.
+Adding the same offset to all entries should not change the decision. Supply
+logits at sufficient precision: differences lost before registration cannot
+be recovered. Native Noul compares the `none` logit to the combined option
+mass, so at temperature 1 three equal logits give `none` probability 1/3.
 
 ## Errors and operational limits
 

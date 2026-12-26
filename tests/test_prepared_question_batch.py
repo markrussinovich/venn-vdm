@@ -1,5 +1,7 @@
 """CPU-only, synthetic-vector parity tests for shared-model multi-question scoring."""
 
+import math
+
 import pytest
 import torch
 from torch import nn
@@ -133,6 +135,24 @@ def test_candidate_permutation_moves_only_candidate_columns():
     actual = PreparedQuestionBatch([moved]).logits(states)[0]
     torch.testing.assert_close(actual[:, :-1], expected[:, :-1][:, perm], atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(actual[:, -1], expected[:, -1], atol=1e-5, rtol=1e-5)
+
+
+def test_temperature_scaling_does_not_overflow_before_softmax(monkeypatch):
+    from venn.heads.calibration import probabilities
+
+    logits = torch.tensor([[1e308, 1e308]], dtype=torch.float64)
+    assert probabilities(logits, .25).tolist() == [[.5, .5]]
+    logits[0, 1] *= -1
+    assert probabilities(logits, 1e308)[0, 1] == pytest.approx(1 / (1 + math.exp(2)))
+
+    questions, states = _fixture(CosineAbstention(.5, 0., dimensions=12), count=1)
+    question = questions[0]
+    batch = PreparedQuestionBatch(questions)
+    tied = torch.full((1, 2), 1e38)
+    monkeypatch.setattr(question, "logits", lambda states: tied)
+    monkeypatch.setattr(batch, "logits", lambda states: (tied,))
+    assert next(question.stream(states[:1], temperature=.1))[1].tolist() == [[.5, .5]]
+    assert next(batch.stream(states[:1], temperature=.1))[1][0].tolist() == [[.5, .5]]
 
 
 def test_stream_rejects_nonpositive_batch_size():

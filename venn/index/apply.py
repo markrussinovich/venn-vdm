@@ -6,6 +6,7 @@ from numbers import Real
 import torch
 from torch.nn import functional as F
 
+from venn.heads.calibration import scaled_softmax
 from venn.index.prewarm import prewarm
 
 
@@ -67,7 +68,7 @@ class PreparedQuestion:
         for offset in range(0, len(vectors), batch_size):
             states = torch.as_tensor(vectors[offset:offset + batch_size]).to(device).float()
             states = F.normalize(states, dim=-1)
-            probabilities = (self.logits(states) / temperature).softmax(-1)
+            probabilities = scaled_softmax(self.logits(states), temperature)
             yield offset, probabilities
 
 
@@ -192,5 +193,5 @@ class PreparedQuestionBatch:
         for offset in range(0, len(vectors), cap):
             states = torch.as_tensor(vectors[offset:offset + cap]).to(device=device, dtype=self._dtype)
             states = F.normalize(states, dim=-1)
-            yield offset, tuple((logits / temp).softmax(-1)
+            yield offset, tuple(scaled_softmax(logits, temp)
                                 for logits, temp in zip(self.logits(states), temperatures))

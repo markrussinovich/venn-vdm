@@ -46,6 +46,35 @@ def png(value):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
+def test_custom_text_readers_do_not_share_the_default_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("VENN_HOME", str(tmp_path))
+    fake_assets(tmp_path / "assets")
+    settings = dict(model_dir=tmp_path / "assets")
+    basis = np.eye(3, 768)
+    first = DecisionService(lambda texts: basis[[0]], **settings)
+    second = DecisionService(lambda texts: basis[[1]], **settings)
+    pinned = DecisionService(**settings)
+    monkeypatch.setattr(pinned, "_load_text_reader", lambda: lambda texts: basis[[2]])
+    for index, service in enumerate((first, second, pinned)):
+        result = service.embed(["same", "same"])
+        np.testing.assert_array_equal(result, basis[[index, index]])
+        result[:] = 0
+        np.testing.assert_array_equal(service.embed(["same"]), basis[[index]])
+        assert service.embed_count == 1
+    reopened = DecisionService(**settings)
+    np.testing.assert_array_equal(reopened.embed(["same"]), basis[[2]])
+    assert reopened.embed_count == 0
+
+
+def test_custom_reader_can_return_a_shared_read_only_buffer(tmp_path):
+    fake_assets(tmp_path / "assets")
+    # Share one read-only row whose normalization is exact on every BLAS backend.
+    raw = np.broadcast_to(2. * np.eye(1, 768), (2, 768))
+    service = DecisionService(lambda texts: raw, model_dir=tmp_path / "assets", cache_path=tmp_path / "cache",
+                              registry_path=tmp_path / "registry.json")
+    np.testing.assert_array_equal(service.embed(["first", "second"]), raw / 2.)
+
+
 def test_bulk_matches_single_and_batches_only_misses(tmp_path):
     service = service_for(tmp_path)
     images = [png(v) for v in (10, 20, 30, 20, 40)]  # one repeat

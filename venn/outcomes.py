@@ -1,10 +1,12 @@
 """Decisions from fresh app-owned cases, and small heads compiled from them."""
 
+import copy
 import time
 import uuid
 
 import numpy as np
 
+from venn import _outcome_stats
 from venn.profiles import IMAGE_TAGS, VectorTag
 
 OBJECTIVES = ("bc", "awr")
@@ -82,7 +84,7 @@ class OutcomeService:
         options = list(options)
         if option_vectors is None:
             option_vectors = np.eye(len(options), dtype=np.float32)
-        option_vectors = np.asarray(option_vectors, dtype=np.float32)
+        option_vectors = np.array(option_vectors, dtype=np.float32, copy=True)
         if option_vectors.shape[0] != len(options) or option_vectors.ndim != 2 or not np.isfinite(option_vectors).all():
             raise ValueError("Provide one finite option vector per option")
         warm = None
@@ -115,7 +117,7 @@ class OutcomeService:
                   "memory_question": {"k": k, "exact_match": exact_match, "unsupported_value": unsupported_value}}
         self.families[name] = family
         return {"name": name, "sha256": family["sha256"], "objective": objective, "parameters": report["parameters"],
-                "cases": report["records"]["total"], "seconds": time.perf_counter() - started, "report": report}
+                "cases": report["records"]["total"], "seconds": time.perf_counter() - started, "report": copy.deepcopy(report)}
 
     def save_family(self, name, path):
         """Write a registered family to ``path`` (a ``.pt`` file) and return its ``sha256``."""
@@ -245,11 +247,11 @@ class OutcomeService:
                     if not np.isfinite(outcomes).all() or not np.isfinite(distances).all():
                         raise ValueError("Store returned nonfinite evidence")
                     supported = len(outcomes) >= minimum
-                    mean = float(outcomes.mean()) if len(outcomes) else None
+                    mean = _outcome_stats.mean(outcomes) if len(outcomes) else None
                     stats[option] = {
                         "mean": mean, "count": len(outcomes),
-                        "spread": float(outcomes.std()) if len(outcomes) else None,
-                        "mean_distance": float(distances.mean()) if len(distances) else None,
+                        "spread": _outcome_stats.spread(outcomes) if len(outcomes) else None,
+                        "mean_distance": _outcome_stats.mean(distances) if len(distances) else None,
                         "evidence_ids": [case["id"] for case in evidence], "supported": supported,
                     }
                     utilities.append(mean if supported else prior)

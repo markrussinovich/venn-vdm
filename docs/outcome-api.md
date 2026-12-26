@@ -118,7 +118,10 @@ mapping (SHA256 of a float16 key to a row) to prefer that case over averaging
 nearby cases. This reproduces episodic control's exact-state convention; it is
 not the default k-neighbor estimator. The app supplies already-merged maximum
 returns and updates its live outcomes list. It must use float16 query keys for
-this convention. Other backends reject this option rather than approximate it.
+this convention. FAISS rejects queries that become nonfinite in the configured
+query dtype. Leave `query_dtype="float32"` and `exact_match` off for values
+outside the float16 range. Other backends reject the exact-key option rather
+than approximate it.
 
 ## Tags and image batches
 
@@ -394,16 +397,24 @@ the store's policy. `awr` imitates the option that was actually taken, weighting
 each case by `exp(sign * (outcome - baseline) / tau)`, where `sign` is +1 for
 `maximize` and -1 for `minimize`, with the baseline the mean
 outcome of the state's nearest cases across all options, `tau` the spread of
-training outcomes, and weights clipped at 20, so cases that turned out well
-count for more. The store must hold at least 320 cases (five 64-case chunks);
+training outcomes (population standard deviation, falling back to 1 for zero
+spread), and weights clipped at 20, so cases that turned out well
+count for more. Live option means, compiled policy labels and pooled baselines
+use compensated summation so small signed rewards survive cancellation.
+When calling `advantage_weights` with a custom clip, the resulting weights
+must still fit in float32.
+
+The store must hold at least 320 cases (five 64-case chunks);
 smaller stores are rejected. Within each option, cases are cut into chunks of
 64 in insertion order, and whole chunks are assigned at random (seeded) to
 training, early stopping and a held-out report in proportions of about
 60/20/20, so neighbouring cases stay in the same slice. If small per-option
 partitions round away a slice, their intact chunks are assigned together to
 keep all three slices nonempty. Fitting rejects an empty required slice.
-The summary returns the parameter count,
-case count, fitting losses and held-out agreement.
+The summary returns the parameter count, case count, fitting losses and held-out
+agreement. Registration copies `option_vectors` and returns an independent
+report. Reusing the input array or editing the summary does not change the
+registered family or a later checkpoint.
 
 The adapter must implement `export()`, which `FaissOutcomeAdapter` does.
 `save_family` writes the head, options, option vectors, tag and report to one

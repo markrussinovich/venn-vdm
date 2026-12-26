@@ -12,6 +12,7 @@ import sqlite3
 import copy
 import uuid
 import asyncio
+from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from venn.reader import MODEL_ID, REVISION, cache_key
 from venn.index.apply import PreparedQuestion
 from venn.index.shift import population_shift
 from venn.heads.abstention import CosineAbstention
-from venn.heads.calibration import fit_temperature
+from venn.heads.calibration import fit_temperature, scaled_softmax
 from venn.heads.family import ContextAbstention, FamilyScorer, FamilyQuestion, fit_family
 from venn.heads.linear_choice import LinearChoiceHead, fit_linear_family
 from venn.heads import regression
@@ -58,7 +59,8 @@ class DecisionService:
     """Loads the pinned decision head and answers vector-native questions.
 
     Holds the embedding cache, registered indexes, prepared questions, calibrations and families, and
-    raises ``ContractError`` for invalid input. ``embed`` may supply a custom text embedder; ``model_dir``
+    raises ``ContractError`` for invalid input. A custom ``embed`` must produce compatible vectors;
+    its text cache is local to this instance unless ``cache_path`` is explicit. ``model_dir``
     overrides the head bundle location.
     """
     def __init__(self, embed=None, dimensions=768, cache_path=None, registry_path=None, model_dir=None,
@@ -76,6 +78,8 @@ class DecisionService:
         self.registration_universal = copy.deepcopy(self.head)
         self.generic = config["choice_temperature"]
         self.embedder, self.dimensions = embed, dimensions
+        # An explicit path opts into shared replay. A bare callable cannot identify a persistent reader.
+        self._custom_text_cache = OrderedDict() if embed is not None and not cache_path else None
         self._reader_lock = threading.Lock()  # one text-reader load, shared by the background preload and first use
         self.reader_state = "idle" if embed is None else "ready"  # idle, loading, ready, absent or error
         self.prepared, self.calibrations, self.indexes, self.questions = {}, {}, {}, {}
@@ -144,7 +148,7 @@ class DecisionService:
             self.families[entry["name"]] = entry
 
     def embed(self, texts, prompt="Classification"):
-        """Return unit-norm float32 vectors for ``texts``, reading and filling the SQLite cache.
+        """Return unit-norm float32 vectors for ``texts``, caching pinned reader results in SQLite.
 
         ``prompt`` is one of the reader's documented task prompts in ``venn.reader.PROMPTS`` (default Classification,
         the ``venn-1`` profile's). Loads the pinned reader on CPU at the first miss unless an embedder was supplied; a
@@ -159,18 +163,34 @@ class DecisionService:
                 raise ContractError("invalid_text", "Text must contain 1..32768 characters")
         keys = [cache_key(text, prompt) for text in texts]
         found = {}
-        with closing(sqlite3.connect(self.cache_path)) as db, db:
-            for key in set(keys):
-                row = db.execute("SELECT value FROM vectors WHERE key=?", (key,)).fetchone()
-                if row:
-                    found[key] = np.frombuffer(row[0], dtype=np.float16).astype(np.float32)
-            misses = list(dict.fromkeys(key for key in keys if key not in found))
-            if misses:
-                if self.embedder is None:
-                    self.load_reader()
-                text_of = dict(zip(keys, texts))
-                with self.batch_threads(len(misses)):
-                    self._embed_misses(db, misses, text_of, found, prompt)
+        text_of = dict(zip(keys, texts))
+        cache = self._custom_text_cache
+        if cache is not None:
+            with self._thread_lock:
+                for key in text_of:
+                    if key in cache:
+                        found[key] = cache[key]
+                        cache.move_to_end(key)
+                misses = [key for key in text_of if key not in found]
+                if misses:
+                    with self.batch_threads(len(misses)):
+                        self._embed_misses(None, misses, text_of, found, prompt)
+                    for key in misses:
+                        cache[key] = found[key]
+                        if len(cache) > 4096:
+                            cache.popitem(last=False)
+        else:
+            with closing(sqlite3.connect(self.cache_path)) as db, db:
+                for key in text_of:
+                    row = db.execute("SELECT value FROM vectors WHERE key=?", (key,)).fetchone()
+                    if row:
+                        found[key] = np.frombuffer(row[0], dtype=np.float16).astype(np.float32)
+                misses = [key for key in text_of if key not in found]
+                if misses:
+                    if self.embedder is None:
+                        self.load_reader()
+                    with self.batch_threads(len(misses)):
+                        self._embed_misses(db, misses, text_of, found, prompt)
         values = [found[key] / max(np.linalg.norm(found[key]), 1e-12) for key in keys]
         return np.array(values, dtype=np.float32)
 
@@ -282,11 +302,13 @@ class DecisionService:
             if computed.shape != (len(batch), self.dimensions) or not np.isfinite(computed).all():
                 raise ContractError("invalid_embedding", "Embedder returned invalid vector")
             # normalise in float64 before float16 storage, whatever precision the reader ran in
-            computed /= np.maximum(np.linalg.norm(computed, axis=1, keepdims=True), 1e-12)
+            computed = computed / np.maximum(np.linalg.norm(computed, axis=1, keepdims=True), 1e-12)
             for key, value in zip(batch, computed.astype(np.float16)):
-                db.execute("INSERT OR IGNORE INTO vectors VALUES (?,?)", (key, value.tobytes()))
+                if db is not None:
+                    db.execute("INSERT OR IGNORE INTO vectors VALUES (?,?)", (key, value.tobytes()))
                 found[key] = value.astype(np.float32)
-            db.commit()
+            if db is not None:
+                db.commit()
             self.embed_count += len(batch)
 
     def vector(self, value, declared_revision=REVISION, max_rows=512):
@@ -497,7 +519,7 @@ class DecisionService:
 
         Returns the temperature; raises ``ContractError`` for wrong sizes, nonfinite logits or bad labels.
         """
-        values, labels = np.asarray(logits, dtype=np.float32), np.asarray(targets)
+        values, labels = np.asarray(logits, dtype=np.float64), np.asarray(targets)
         if values.ndim != 2 or not 200 <= len(values) <= 10000 or len(labels) != len(values):
             raise ContractError("calibration_size", "Register 200..10000 labeled logits")
         if not np.isfinite(values).all() or labels.ndim != 1 or not np.all(labels == labels.astype(int)) or not np.all((labels >= 0) & (labels < values.shape[1])):
@@ -1143,10 +1165,14 @@ class DecisionService:
             if entry is None:
                 state_vector = F.normalize(state_vector, dim=-1)
                 logits = prepared.logits(state_vector[None])[0]
-            p = (logits / temperature).softmax(-1)
             if kind == "Noul":
-                none = torch.sigmoid((logits[-1] - torch.logsumexp(logits[:-1], 0)) / temperature)
-                p = torch.cat([(logits[:-1] / self.generic).softmax(0) * (1 - none), none[None]])
+                # Keep logsumexp's correction separate from the common option offset.
+                shifted = logits.double() - logits[:-1].max().double()
+                log_odds = (shifted[-1] - torch.logsumexp(shifted[:-1], 0)) / temperature
+                options = scaled_softmax(logits[:-1], self.generic) * torch.sigmoid(-log_odds)
+                p = torch.cat([options, torch.sigmoid(log_odds).to(logits.dtype)[None]])
+            else:
+                p = scaled_softmax(logits, temperature)
             answer = self.answer(p, labels, calibrated, threshold)
             if kind == "Score":
                 scores = question.get("scores", list(range(len(labels))))
