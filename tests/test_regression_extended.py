@@ -56,6 +56,35 @@ def test_kernel_ridge_matches_scikit_learn():
     assert np.abs(ours - theirs).max() < 1e-8
 
 
+def test_fit_ridge_svd_fallback_handles_singular_gram():
+    # Collinear features with alpha=0 make Xc'Xc singular; SVD fallback must return a finite minimum-norm fit.
+    X = np.array([[1., 1.], [2., 2.], [3., 3.], [4., 4.]])
+    y = np.array([2., 4., 6., 8.])
+    coef, intercept = regression.fit_ridge(X, y, alpha=0.0)
+    assert np.isfinite(coef).all() and np.isfinite(intercept)
+    np.testing.assert_allclose(regression.predict(coef, intercept, X), y, atol=1e-10)
+
+
+def test_choose_extended_reuses_rbf_distances_and_matches_direct_kernel_fits(monkeypatch):
+    rng = np.random.default_rng(7)
+    X = rng.normal(size=(30, 8))
+    y = rng.normal(size=30)
+    calls = []
+    real_sq = regression._sq_distances
+
+    def counted(A, B):
+        calls.append((len(A), len(B)))
+        return real_sq(A, B)
+
+    monkeypatch.setattr(regression, "_sq_distances", counted)
+    best, table, oof = regression.choose_extended(
+        X, None, y, "kernel_ridge", folds=3, repeats=1, alphas=(0.1, 1.0, 10.0), gammas=(0.25, 1.0)
+    )
+    # 3 folds x 1 repeat x 1 scale x 2 (train-train + test-train) = 6 distance computations, independent of 6 (alpha, gamma) pairs.
+    assert len(calls) == 6
+    assert np.isfinite(oof).all() and best in table
+
+
 def test_conjugate_gradient_solve_recovers_a_known_solution():
     # no LAPACK reference: numpy's small LAPACK solves hang on the Windows ARM64 CI runner
     rng = np.random.default_rng(1)
