@@ -37,6 +37,10 @@ def fit_ridge(X, y, alpha):
     x_mean, y_mean = X.mean(0), y.mean()
     Xc = X - x_mean
     yc = y - y_mean
+    if alpha == 0:
+        # Solve on Xc directly so numerical rank is not determined from the normal equations.
+        coef = np.linalg.lstsq(Xc, yc, rcond=None)[0]
+        return coef, float(y_mean - x_mean @ coef)
     gram = Xc.T @ Xc
     gram[np.diag_indices_from(gram)] += alpha
     try:

@@ -56,19 +56,19 @@ def test_kernel_ridge_matches_scikit_learn():
     assert np.abs(ours - theirs).max() < 1e-8
 
 
-def test_fit_ridge_svd_fallback_handles_singular_gram():
-    # Collinear features with alpha=0 make Xc'Xc singular; SVD fallback must return a finite minimum-norm fit.
-    X = np.array([[1., 1.], [2., 2.], [3., 3.], [4., 4.]])
-    y = np.array([2., 4., 6., 8.])
+def test_fit_ridge_without_regularization_returns_minimum_norm_for_collinear_features():
+    X = np.array([[0., 0.], [1., 1.], [3., 3.], [4., 4.]])
+    y = np.array([1., 0., 0., 0.])
     coef, intercept = regression.fit_ridge(X, y, alpha=0.0)
-    assert np.isfinite(coef).all() and np.isfinite(intercept)
-    np.testing.assert_allclose(regression.predict(coef, intercept, X), y, atol=1e-10)
+    np.testing.assert_allclose(coef, [-0.1, -0.1], atol=1e-12)
+    np.testing.assert_allclose(regression.predict(coef, intercept, [[0., 1.]]), [0.55], atol=1e-12)
 
 
 def test_choose_extended_reuses_rbf_distances_and_matches_direct_kernel_fits(monkeypatch):
     rng = np.random.default_rng(7)
     X = rng.normal(size=(30, 8))
     y = rng.normal(size=30)
+    alphas, gammas = (0.1, 1.0, 10.0), (0.25, 1.0)
     calls = []
     real_sq = regression._sq_distances
 
@@ -76,13 +76,24 @@ def test_choose_extended_reuses_rbf_distances_and_matches_direct_kernel_fits(mon
         calls.append((len(A), len(B)))
         return real_sq(A, B)
 
-    monkeypatch.setattr(regression, "_sq_distances", counted)
-    best, table, oof = regression.choose_extended(
-        X, None, y, "kernel_ridge", folds=3, repeats=1, alphas=(0.1, 1.0, 10.0), gammas=(0.25, 1.0)
-    )
-    # 3 folds x 1 repeat x 1 scale x 2 (train-train + test-train) = 6 distance computations, independent of 6 (alpha, gamma) pairs.
+    with monkeypatch.context() as m:
+        m.setattr(regression, "_sq_distances", counted)
+        best, table, oof = regression.choose_extended(
+            X, None, y, "kernel_ridge", folds=3, repeats=1, alphas=alphas, gammas=gammas
+        )
+    # One train-train and one test-train distance matrix per fold.
     assert len(calls) == 6
-    assert np.isfinite(oof).all() and best in table
+
+    direct_oof = {(None, a, g): np.empty_like(y) for a in alphas for g in gammas}
+    for fold in regression.stratified_folds(y, 3, seed=0):
+        train = np.setdiff1d(np.arange(len(y)), fold)
+        for (_, a, g), predictions in direct_oof.items():
+            dual, mu = regression.fit_kernel(X[train], y[train], a, g)
+            predictions[fold] = regression.rbf(X[fold], X[train], g) @ dual + mu
+    direct_scores = {key: regression.rmse(y, p) for key, p in direct_oof.items()}
+    assert table == pytest.approx(direct_scores, rel=1e-12, abs=1e-12)
+    assert best == min(direct_scores, key=direct_scores.get)
+    np.testing.assert_allclose(oof, direct_oof[best], rtol=1e-12, atol=1e-12)
 
 
 def test_conjugate_gradient_solve_recovers_a_known_solution():
