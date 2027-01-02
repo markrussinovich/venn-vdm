@@ -102,6 +102,16 @@ def test_advantage_weights_preserve_scale_for_extreme_finite_values(scale):
     assert tau == 1.
 
 
+@pytest.mark.parametrize("offset", [1e16, 1e200, -1e16, -1e200])
+def test_advantage_weights_preserve_spread_for_adjacent_large_offsets(offset):
+    adjacent = np.nextafter(offset, 0.)
+    outcomes = np.array([adjacent, offset])
+    weights, tau = advantage_weights(outcomes, outcomes[::-1], np.ones(2, bool))
+    assert tau == pytest.approx(abs(offset - adjacent) / 2)
+    expected = np.exp(np.array([-2., 2.]) * np.sign(offset - adjacent))
+    np.testing.assert_allclose(weights, expected, rtol=1e-6)
+
+
 def test_advantage_weights_reject_overflow_on_float32_conversion():
     with pytest.raises(ValueError, match="float32"):
         advantage_weights([1., 1.], [-100., 0.], np.ones(2, bool), clip=1e100)

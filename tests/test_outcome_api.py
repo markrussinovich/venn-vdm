@@ -92,6 +92,16 @@ def test_large_finite_outcomes_preserve_ranking_and_population_spread():
     assert answer["options"]["a"]["spread"] == 1e200
 
 
+@pytest.mark.parametrize("offset", [1e16, 1e200, -1e16, -1e200])
+def test_adjacent_large_offset_outcomes_preserve_population_spread(offset):
+    adjacent = np.nextafter(offset, 0.)
+    parts = {"a": partition([[1, 0], [1, .1]], [adjacent, offset])}
+    service = OutcomeService()
+    handle = service.register_store(FaissOutcomeAdapter(parts, tag=TAG))
+    answer = service.decide_batch([state()], question(handle))["results"][0]["answers"]["q"]
+    assert answer["options"]["a"]["spread"] == pytest.approx(abs(offset - adjacent) / 2)
+
+
 def test_empty_store_and_explicit_exploration_prior_are_not_measured_evidence():
     service = OutcomeService()
     handle = service.register_store(FaissOutcomeAdapter({}, tag=TAG))
