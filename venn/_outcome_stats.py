@@ -19,12 +19,14 @@ def mean(values):
 def spread(values):
     if values.size == 1:
         return 0.
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        result = float(values.std())
-    if math.isfinite(result) and (result > 0 or np.all(values == values.flat[0])):
-        return result
-    # Squared deviations can overflow or round to zero even when the standard deviation fits.
+    # Center by an observed value first: a computed large-offset mean can round
+    # to an endpoint and erase a representable difference between nearby values.
+    with np.errstate(over="ignore", invalid="ignore"):
+        shifted = values - values.min()
+    if np.isfinite(shifted).all():
+        scale = float(shifted.max())
+        return 0. if scale == 0 else scale * float((shifted / scale).std())
+    # Opposite-sign extremes can overflow the subtraction above, so scale their
+    # magnitudes before centering.
     scale = float(np.abs(values).max())
-    if scale == 0:
-        return 0.
-    return scale * min(1., float((values / scale).std()))
+    return 0. if scale == 0 else scale * min(1., float((values / scale).std()))
